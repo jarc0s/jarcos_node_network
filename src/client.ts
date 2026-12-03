@@ -20,10 +20,10 @@ import { RequestInterceptors } from './interceptors/request';
 import { ResponseInterceptors } from './interceptors/response';
 import { AuthInterceptors } from './interceptors/auth';
 
-import { 
-  ApiError, 
-  ConfigError,
-  RetryExhaustedError
+import {
+  ApiError,
+  BaseApiError,
+  ConfigError
 } from './errors';
 
 import { defaultConfig } from './config/defaults';
@@ -133,24 +133,27 @@ export class ApiClient extends EventEmitter {
     this.responseInterceptors = new ResponseInterceptors(this.cacheManager, this.logger);
     this.authInterceptors = new AuthInterceptors(this.authManager, this.logger, this.axiosInstance);
 
-    // Request interceptors (order matters - first added, first executed)
+    // Request interceptors. Axios executes request interceptors in REVERSE
+    // registration order, so they are registered in reverse of the desired
+    // execution order. Execution order:
+    //   validation -> headers -> auth -> retry metadata -> logging
     this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createValidationInterceptor())
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createHeadersInterceptor(this.config.headers))
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createAuthInterceptor())
+      ...Object.values(this.requestInterceptors.createLoggingInterceptor())
     );
     this.axiosInstance.interceptors.request.use(
       ...Object.values(this.requestInterceptors.createRetryMetadataInterceptor())
     );
     this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createLoggingInterceptor())
+      ...Object.values(this.requestInterceptors.createAuthInterceptor())
+    );
+    this.axiosInstance.interceptors.request.use(
+      ...Object.values(this.requestInterceptors.createHeadersInterceptor(this.config.headers))
+    );
+    this.axiosInstance.interceptors.request.use(
+      ...Object.values(this.requestInterceptors.createValidationInterceptor())
     );
 
-    // Response interceptors (order matters - first added, last executed)
+    // Response interceptors (executed in registration order)
     this.axiosInstance.interceptors.response.use(
       ...Object.values(this.responseInterceptors.createRetryMetadataInterceptor())
     );
@@ -234,15 +237,13 @@ export class ApiClient extends EventEmitter {
         config.params
       );
     } catch (error) {
-      if (error instanceof ApiError) {
+      // Preserve specialized library errors (ApiError, AuthError,
+      // ValidationError, ConfigError, CacheError, RetryExhaustedError, ...)
+      // so their type and error code reach the caller intact.
+      if (error instanceof BaseApiError) {
         throw error;
       }
-      
-      // Don't wrap other specialized errors like RetryExhaustedError
-      if (error instanceof RetryExhaustedError) {
-        throw error;
-      }
-      
+
       throw new ApiError({
         message: error instanceof Error ? error.message : 'Request failed'
       });

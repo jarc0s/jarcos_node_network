@@ -44,9 +44,15 @@ export class RetryManager {
 
     const maxAttempts = options.maxAttempts ?? this.config.maxAttempts;
     const retryCondition = options.retryCondition ?? this.config.retryCondition;
-    
-    let lastError: Error;
-    let totalDelay = 0;
+
+    // Degenerate configuration: no attempts allowed — run the operation once
+    // and let its outcome (success or error) propagate untouched.
+    if (maxAttempts < 1) {
+      return operation();
+    }
+
+    let lastError: Error | undefined;
+    let lastErrorRetryable = false;
     let attemptCount = 0;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -56,8 +62,7 @@ export class RetryManager {
         
         if (attempt > 1) {
           const delay = this.calculateDelay(attempt - 1, options);
-          totalDelay += delay;
-          
+
           if (this.config.onRetry) {
             this.config.onRetry(attempt - 1, lastError!);
           }
@@ -75,14 +80,22 @@ export class RetryManager {
         return result;
       } catch (error: any) {
         lastError = error;
-        
-        if (attempt === maxAttempts || !retryCondition(error)) {
+        lastErrorRetryable = retryCondition(error);
+
+        if (!lastErrorRetryable || attempt === maxAttempts) {
           if (attempt > 1) {
             this.stats.failedRetries++;
           }
           break;
         }
       }
+    }
+
+    // Non-retryable failure (e.g. 404, 401, validation error): propagate the
+    // original error untouched so callers can switch on its code/status.
+    // Wrapping it in RetryExhaustedError would misrepresent what happened.
+    if (lastError && !lastErrorRetryable) {
+      throw lastError;
     }
 
     throw new RetryExhaustedError(attemptCount, lastError!, requestId);

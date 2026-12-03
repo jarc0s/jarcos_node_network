@@ -106,7 +106,10 @@ export class AuthManager {
     try {
       const response = await this.axiosInstance.post<AuthResponse>(
         this.config.loginEndpoint,
-        credentials
+        credentials,
+        // Never attach the current (possibly expiring) token to the login
+        // request, and never let its responses trigger the auth interceptors.
+        { skipAuth: true } as any
       );
 
       const authData = response.data;
@@ -173,7 +176,16 @@ export class AuthManager {
       const request: RefreshTokenRequest = { refreshToken };
       const response = await this.axiosInstance.post<AuthResponse>(
         this.config.refreshEndpoint,
-        request
+        request,
+        {
+          // Attach neither the stale access token nor auth retry logic to the
+          // refresh request itself. The marker prevents the auth response
+          // interceptor from attempting another refresh when this request
+          // fails, which would await the in-flight refresh promise and
+          // deadlock the entire chain.
+          skipAuth: true,
+          _isTokenRefreshRequest: true
+        } as any
       );
 
       const authData = response.data;
@@ -245,6 +257,10 @@ export class AuthManager {
         // Token refresh failed, will be handled on next request
       }
     }, refreshIn);
+
+    // Don't keep the Node.js process alive just for a proactive refresh —
+    // unref so scripts that never call destroy() can still exit.
+    this.refreshTimer.unref?.();
   }
 
   getAuthHeader(): string {

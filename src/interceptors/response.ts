@@ -2,7 +2,7 @@ import { AxiosResponse, AxiosError } from 'axios';
 import { CacheManager } from '../cache/cache-manager';
 import { Logger } from '../logging/logger';
 import { ResponseInterceptor } from '../types/api';
-import { ApiError } from '../errors';
+import { ApiError, BaseApiError } from '../errors';
 
 export class ResponseInterceptors {
   constructor(
@@ -85,12 +85,18 @@ export class ResponseInterceptors {
     return {
       onFulfilled: (response: AxiosResponse) => response,
       onRejected: (error: AxiosError) => {
+        // Preserve library errors (AuthError, ApiError, ValidationError, ...)
+        // as-is so their type and error code survive the interceptor chain.
+        if (error instanceof BaseApiError) {
+          return Promise.reject(error);
+        }
+
         const config = error.config as any;
         const metadata = config?.metadata || {};
-        
+
         // Transform axios error to our custom error
         const apiError = ApiError.fromAxiosError(error, metadata.requestId);
-        
+
         return Promise.reject(apiError);
       }
     };

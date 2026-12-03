@@ -29,8 +29,28 @@ export class AuthInterceptors {
         const originalRequest = error.config as any;
         const status = error.response?.status;
 
+        // If the token refresh request itself failed (e.g. revoked or expired
+        // refresh token), reject immediately. Attempting to refresh here would
+        // await the very refresh promise that is waiting on this response,
+        // deadlocking the request chain forever.
+        if (originalRequest?._isTokenRefreshRequest) {
+          await this.authManager.clearTokens();
+          return Promise.reject(error);
+        }
+
         // Handle authentication errors
-        if (status === 401 && !originalRequest._retry) {
+        if (status === 401) {
+          if (originalRequest._retry) {
+            // The token was already refreshed once and the retried request
+            // still got a 401 — credentials are genuinely rejected. Clear
+            // the auth state instead of looping.
+            await this.authManager.clearTokens();
+            return Promise.reject(new AuthError(
+              'Authentication failed after token refresh',
+              ErrorCode.TOKEN_EXPIRED
+            ));
+          }
+
           return this.handleUnauthorized(error, originalRequest);
         }
 
@@ -53,16 +73,6 @@ export class AuthInterceptors {
     }
 
     const requestId = originalRequest.metadata?.requestId || 'unknown';
-
-    // Check if this request is already being retried
-    if (originalRequest._retry) {
-      this.logger.logAuth('token_refresh_failed_retry', { requestId });
-      await this.authManager.clearTokens();
-      return Promise.reject(new AuthError(
-        'Authentication failed after token refresh',
-        ErrorCode.TOKEN_EXPIRED
-      ));
-    }
 
     // Check if we're already refreshing for this request
     if (this.refreshPromises.has(requestId)) {
@@ -103,28 +113,31 @@ export class AuthInterceptors {
   }
 
   private async performTokenRefreshAndRetry(originalRequest: any, requestId: string): Promise<AxiosResponse> {
+    let newToken: string;
     try {
       // Attempt to refresh the token
-      const newToken = await this.authManager.refreshToken();
-      
-      this.logger.logAuth('token_refreshed', { requestId });
-
-      // Update the original request with new token
-      const authHeader = this.authManager.getAuthHeader();
-      const bearerPrefix = this.authManager.getBearerPrefix();
-      
-      originalRequest.headers = originalRequest.headers || {};
-      originalRequest.headers[authHeader] = `${bearerPrefix} ${newToken}`;
-
-      // Retry the original request (skip retry manager to avoid duplicate requests)
-      originalRequest.skipRetry = true;
-      return await this.axiosInstance(originalRequest);
-    } catch (error: any) {
+      newToken = await this.authManager.refreshToken();
+    } catch {
       throw new AuthError(
         'Failed to refresh authentication token',
         ErrorCode.REFRESH_TOKEN_EXPIRED
       );
     }
+
+    this.logger.logAuth('token_refreshed', { requestId });
+
+    // Update the original request with new token
+    const authHeader = this.authManager.getAuthHeader();
+    const bearerPrefix = this.authManager.getBearerPrefix();
+
+    originalRequest.headers = originalRequest.headers || {};
+    originalRequest.headers[authHeader] = `${bearerPrefix} ${newToken}`;
+
+    // Retry the original request (skip retry manager to avoid duplicate requests).
+    // Errors from the retry itself (e.g. another 401) propagate untouched — the
+    // response interceptor's _retry branch handles them.
+    originalRequest.skipRetry = true;
+    return await this.axiosInstance(originalRequest);
   }
 
   createTokenExpirationInterceptor(): ResponseInterceptor {

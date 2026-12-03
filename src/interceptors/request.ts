@@ -2,6 +2,7 @@ import { AxiosRequestConfig } from 'axios';
 import { AuthManager } from '../auth/auth-manager';
 import { Logger } from '../logging/logger';
 import { RequestInterceptor } from '../types/api';
+import { createRequestId } from '../utils/helpers';
 
 export class RequestInterceptors {
   constructor(
@@ -46,11 +47,17 @@ export class RequestInterceptors {
         const skipLogging = (config as any).skipLogging;
         if (skipLogging) return config;
 
-        const requestId = this.generateRequestId();
-        (config as any).metadata = { 
-          requestId, 
-          startTime: Date.now() 
-        };
+        // Merge into the existing metadata instead of replacing it, so the
+        // request ID and retry count set upstream (by ApiClient or earlier
+        // interceptors) survive the interceptor chain.
+        const metadata = (config as any).metadata || {};
+        if (!metadata.requestId) {
+          metadata.requestId = createRequestId();
+        }
+        if (!metadata.startTime) {
+          metadata.startTime = Date.now();
+        }
+        (config as any).metadata = metadata;
 
         this.logger.logRequest({
           method: config.method?.toUpperCase() || 'GET',
@@ -58,7 +65,7 @@ export class RequestInterceptors {
           headers: config.headers as Record<string, string>,
           data: config.data,
           timestamp: Date.now(),
-          requestId
+          requestId: metadata.requestId
         });
 
         return config;
@@ -80,9 +87,16 @@ export class RequestInterceptors {
           ...config.headers
         };
 
-        // Add request ID if not present
+        // Reuse the metadata request ID (when present) so the ID on the wire
+        // matches the ID tracked internally in metadata and logs.
+        const metadata = (config as any).metadata || {};
+        if (!metadata.requestId) {
+          metadata.requestId = createRequestId();
+          (config as any).metadata = metadata;
+        }
+
         if (!config.headers['X-Request-ID']) {
-          config.headers['X-Request-ID'] = this.generateRequestId();
+          config.headers['X-Request-ID'] = metadata.requestId;
         }
 
         // Add timestamp
@@ -156,10 +170,6 @@ export class RequestInterceptors {
       },
       onRejected: (error: any) => Promise.reject(error)
     };
-  }
-
-  private generateRequestId(): string {
-    return `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
 
   private buildFullUrl(config: AxiosRequestConfig): string {

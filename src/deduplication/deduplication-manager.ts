@@ -26,6 +26,9 @@ export class DeduplicationManager {
     // Limpiar peticiones expiradas cada 30 segundos
     if (this.enabled) {
       this.cleanupInterval = setInterval(() => this.cleanupExpiredRequests(), 30000);
+      // A library must never keep the Node.js process alive on its own —
+      // unref so consumers that never call destroy() can still exit.
+      this.cleanupInterval.unref?.();
     }
   }
 

@@ -114,6 +114,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+### Changed
+- Raised the axios peer dependency floor from `^1.15.0` to `^1.22.0` (and updated the dev dependency to match): axios versions `<=1.19.0` are affected by multiple high-severity advisories (prototype pollution, header/credential injection, proxy bypass, ReDoS). Consumers must now provide axios `>=1.22.0`. Dev-only transitive dependencies were also refreshed via `npm audit fix`, bringing `npm audit` to 0 vulnerabilities.
+
+### Fixed
+- Fixed a request deadlock when the token refresh endpoint responded with 401: the refresh request itself is now marked (`_isTokenRefreshRequest`) and skipped by the auth response interceptor, so a rejected refresh fails fast with `AuthError` instead of awaiting its own in-flight refresh promise forever.
+- Non-retryable failures (e.g. 404, 401, validation errors) are no longer wrapped in `RetryExhaustedError` when retry is enabled — the original error now propagates untouched; `RetryExhaustedError` is reserved for genuine attempt exhaustion. Also removed an unused variable in the retry loop and guarded against `maxAttempts < 1`.
+- Refresh and login requests no longer attach the (stale) access token, preventing proactive-refresh cycles from the request interceptor.
+- A 401 that persists after a successful token refresh now clears tokens and surfaces `AuthError` (`TOKEN_EXPIRED`) instead of a raw Axios error.
+- Library errors (`AuthError`, `ValidationError`, `ConfigError`, `CacheError`, `RetryExhaustedError`) now keep their type and error code when propagated through `ApiClient` requests and the error-transform interceptor, instead of being flattened into a generic `ApiError`.
+- Fixed request interceptor ordering and request metadata: Axios executes request interceptors in reverse registration order, which caused the logging interceptor to wipe retry metadata (`retryCount`, `requestId`, `startTime`) on every attempt. The logging interceptor now merges into existing metadata, request interceptors are registered so execution order is validation → headers → auth → retry metadata → logging, and the `X-Request-ID` header, log entries, and error annotations now share a single request ID per logical request. As a result `X-Retry-Attempt` is actually sent on retries and `response.retryAttempt` is populated.
+- `DeduplicationManager`'s cleanup interval and `AuthManager`'s proactive refresh timer are now `unref()`'d, so creating a client (or scheduling a token refresh) no longer keeps the Node.js process alive when `destroy()` is never called.
+
 ### Planned Features
 - WebSocket support
 - GraphQL client integration
