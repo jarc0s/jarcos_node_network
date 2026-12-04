@@ -29,7 +29,7 @@ import {
 import { defaultConfig } from './config/defaults';
 import { getEnvironmentConfig, detectEnvironment } from './config/environments';
 import { ConfigValidator, RequestValidator } from './utils/validators';
-import { mergeConfigs, createRequestId } from './utils/helpers';
+import { mergeConfigs, createRequestId, deepMerge } from './utils/helpers';
 
 export class ApiClient extends EventEmitter {
   private axiosInstance!: AxiosInstance;
@@ -42,6 +42,8 @@ export class ApiClient extends EventEmitter {
   private requestInterceptors!: RequestInterceptors;
   private responseInterceptors!: ResponseInterceptors;
   private authInterceptors!: AuthInterceptors;
+  private requestInterceptorIds: number[] = [];
+  private responseInterceptorIds: number[] = [];
 
   constructor(config: Partial<ApiClientConfig> = {}) {
     super();
@@ -83,7 +85,7 @@ export class ApiClient extends EventEmitter {
   private initializeComponents(): void {
     this.logger = new Logger(this.config.logging);
     this.authManager = new AuthManager(this.config.auth);
-    this.cacheManager = new CacheManager(this.config.cache);
+    this.cacheManager = new CacheManager(this.config.cache, this.logger);
     
     // Configure retry manager with logger integration
     const retryConfig = {
@@ -137,41 +139,56 @@ export class ApiClient extends EventEmitter {
     // registration order, so they are registered in reverse of the desired
     // execution order. Execution order:
     //   validation -> headers -> auth -> retry metadata -> logging
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createLoggingInterceptor())
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createRetryMetadataInterceptor())
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createAuthInterceptor())
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createHeadersInterceptor(this.config.headers))
-    );
-    this.axiosInstance.interceptors.request.use(
-      ...Object.values(this.requestInterceptors.createValidationInterceptor())
-    );
+    this.requestInterceptorIds = [
+      this.axiosInstance.interceptors.request.use(
+        ...Object.values(this.requestInterceptors.createLoggingInterceptor())
+      ),
+      this.axiosInstance.interceptors.request.use(
+        ...Object.values(this.requestInterceptors.createRetryMetadataInterceptor())
+      ),
+      this.axiosInstance.interceptors.request.use(
+        ...Object.values(this.requestInterceptors.createAuthInterceptor())
+      ),
+      this.axiosInstance.interceptors.request.use(
+        ...Object.values(this.requestInterceptors.createHeadersInterceptor(this.config.headers))
+      ),
+      this.axiosInstance.interceptors.request.use(
+        ...Object.values(this.requestInterceptors.createValidationInterceptor())
+      )
+    ];
 
     // Response interceptors (executed in registration order)
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.responseInterceptors.createRetryMetadataInterceptor())
-    );
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.responseInterceptors.createRateLimitInterceptor())
-    );
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.responseInterceptors.createCacheInterceptor())
-    );
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.authInterceptors.createAuthResponseInterceptor())
-    );
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.responseInterceptors.createLoggingInterceptor())
-    );
-    this.axiosInstance.interceptors.response.use(
-      ...Object.values(this.responseInterceptors.createErrorTransformInterceptor())
-    );
+    this.responseInterceptorIds = [
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.responseInterceptors.createRetryMetadataInterceptor())
+      ),
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.responseInterceptors.createRateLimitInterceptor())
+      ),
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.responseInterceptors.createCacheInterceptor())
+      ),
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.authInterceptors.createAuthResponseInterceptor())
+      ),
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.responseInterceptors.createLoggingInterceptor())
+      ),
+      this.axiosInstance.interceptors.response.use(
+        ...Object.values(this.responseInterceptors.createErrorTransformInterceptor())
+      )
+    ];
+  }
+
+  private resetInterceptors(): void {
+    for (const id of this.requestInterceptorIds) {
+      this.axiosInstance.interceptors.request.eject(id);
+    }
+    for (const id of this.responseInterceptorIds) {
+      this.axiosInstance.interceptors.response.eject(id);
+    }
+    this.requestInterceptorIds = [];
+    this.responseInterceptorIds = [];
   }
 
   // HTTP Methods
@@ -216,18 +233,22 @@ export class ApiClient extends EventEmitter {
       return await this.deduplicationManager.executeRequest<ApiResponse<T>>(
         method,
         url,
-        async () => {
+        async (signal: AbortSignal) => {
           // Check cache first
           const response = await this.tryGetFromCache<T>(method, url, config);
           if (response) {
             return response;
           }
 
-          // Prepare request config
+          // Prepare request config. The deduplication manager hands us the
+          // abort signal for this logical request so in-flight requests can
+          // actually be cancelled (expiry cleanup, clear(), destroy()).
+          // A caller-provided signal, if any, takes precedence.
           const requestConfig = {
             method,
             url,
-            ...config
+            ...config,
+            signal: config.signal ?? signal
           } as any;
 
           // Execute with retry
@@ -386,16 +407,32 @@ export class ApiClient extends EventEmitter {
 
   // Configuration methods
   updateConfig(newConfig: Partial<ApiClientConfig>): void {
-    this.config = mergeConfigs(this.config, { baseURL: '' }, newConfig);
+    this.config = deepMerge(this.config, newConfig);
     ConfigValidator.validateConfig(this.config);
 
-    // Update axios instance
+    // Reconfigure the feature managers in place so updated options take
+    // effect immediately. The manager instances are shared with the
+    // interceptors, so mutating them covers the whole request pipeline.
+    this.logger.updateConfig(this.config.logging ?? {});
+    this.authManager.updateConfig(this.config.auth ?? {});
+    this.cacheManager.updateConfig(this.config.cache ?? {});
+    this.retryManager.updateConfig(this.config.retry ?? {});
+    this.deduplicationManager.updateConfig(this.config.deduplication ?? {});
+
+    // Update axios instance defaults
     this.axiosInstance.defaults.baseURL = this.config.baseURL;
     this.axiosInstance.defaults.timeout = this.config.timeout;
-    this.axiosInstance.defaults.headers = { 
-      ...this.axiosInstance.defaults.headers, 
-      ...this.config.headers 
+    this.axiosInstance.defaults.maxRedirects = this.config.maxRedirects;
+    this.axiosInstance.defaults.validateStatus = this.config.validateStatus;
+    this.axiosInstance.defaults.headers = {
+      ...this.axiosInstance.defaults.headers,
+      ...this.config.headers
     };
+
+    // Re-register interceptors so updated default headers and the
+    // enableInterceptors toggle take effect on the next request.
+    this.resetInterceptors();
+    this.setupInterceptors();
 
     this.logger.info('Configuration updated', { newConfig });
   }

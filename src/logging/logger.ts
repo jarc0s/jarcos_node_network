@@ -224,7 +224,7 @@ export class Logger {
           } else if (typeof obj[key] === 'object' && obj[key] !== null) {
             obj[key] = this.sanitizeData(obj[key], visited, depth + 1);
           }
-        } catch (error) {
+        } catch {
           obj[key] = '[SANITIZATION_ERROR]';
         }
       };
@@ -235,7 +235,7 @@ export class Logger {
             if (typeof item === 'object' && item !== null) {
               sanitized[index] = this.sanitizeData(item, visited, depth + 1);
             }
-          } catch (error) {
+          } catch {
             sanitized[index] = '[SANITIZATION_ERROR]';
           }
         });
@@ -246,7 +246,7 @@ export class Logger {
       }
 
       return sanitized;
-    } catch (error) {
+    } catch {
       return '[SANITIZATION_ERROR]';
     }
   }
@@ -266,6 +266,20 @@ export class Logger {
 
   setLevel(level: LogLevel): void {
     this.config.level = level;
+  }
+
+  updateConfig(config: Partial<LoggerConfig>): void {
+    // Mutate the existing config object in place so the console adapter
+    // (which captured this same object reference) picks up the changes.
+    for (const [key, value] of Object.entries(config)) {
+      if (value !== undefined) {
+        (this.config as any)[key] = value;
+      }
+    }
+
+    if (config.adapter !== undefined) {
+      this.adapter = config.adapter;
+    }
   }
 }
 

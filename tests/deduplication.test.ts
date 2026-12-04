@@ -244,4 +244,39 @@ describe('DeduplicationManager', () => {
       expect(deduplicationManager.getPendingRequestsCount()).toBe(0);
     });
   });
+
+  describe('Abort signal wiring', () => {
+    test('should pass the abort signal to the request executor', async () => {
+      let receivedSignal: AbortSignal | undefined;
+      const executor = (signal: AbortSignal) => {
+        receivedSignal = signal;
+        return Promise.resolve({ data: 'ok', status: 200 });
+      };
+
+      await deduplicationManager.executeRequest('GET', '/api/users', executor);
+
+      expect(receivedSignal).toBeDefined();
+      expect(receivedSignal?.aborted).toBe(false);
+    });
+
+    test('should reject every deduplicated caller when the request is cancelled', async () => {
+      const manager = new DeduplicationManager({ enabled: true, timeout: 60000 }, logger);
+
+      const executor = (signal: AbortSignal) =>
+        new Promise<never>((_, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(new Error('Request was cancelled due to deduplication'));
+          });
+        });
+
+      const first = manager.executeRequest('GET', '/api/users', executor);
+      const second = manager.executeRequest('GET', '/api/users', executor);
+
+      manager.clear();
+
+      await expect(first).rejects.toThrow('Request was cancelled due to deduplication');
+      await expect(second).rejects.toThrow('Request was cancelled due to deduplication');
+      expect(manager.getPendingRequestsCount()).toBe(0);
+    });
+  });
 });

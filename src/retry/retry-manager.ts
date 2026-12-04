@@ -1,9 +1,10 @@
-import { 
-  RetryConfig, 
-  RetryOptions, 
+import {
+  RetryConfig,
+  RetryOptions,
   RetryStats
 } from '../types/retry';
 import { RetryExhaustedError, ErrorCode } from '../errors';
+import { deepMerge } from '../utils/helpers';
 
 export class RetryManager {
   private config: Required<RetryConfig>;
@@ -176,6 +177,10 @@ export class RetryManager {
       averageRetryDelay: 0,
       maxRetryDelay: 0
     };
+  }
+
+  updateConfig(config: Partial<RetryConfig>): void {
+    this.config = deepMerge<Required<RetryConfig>>(this.config, config);
   }
 
   isEnabled(): boolean {

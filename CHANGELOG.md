@@ -114,6 +114,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-04
+
+### Added
+- `updateConfig()` methods on `AuthManager`, `CacheManager`, `RetryManager`, `DeduplicationManager`, and `Logger` so runtime reconfiguration is possible without rebuilding a client.
+- `CacheManager` now accepts an optional `Logger` as its second constructor argument, used to report cache-layer failures.
+
+### Fixed
+- `DeduplicationManager` created an `AbortController` but never passed its signal to the request executor, so in-flight deduplicated requests could not actually be cancelled. The signal is now wired through `ApiClient` into the Axios request config, making the deduplication timeout cleanup, `clear()`, and `destroy()` effective at cancelling real HTTP requests.
+- The in-memory cache adapter evicted entries in insertion order (FIFO) while being documented as LRU. Access order is now refreshed on `get`/`set`, so eviction is true least-recently-used.
+- `CacheManager.has()` swallowed adapter errors silently; failures are now logged through the injected logger (when provided) before returning `false`.
+- `ApiClient.updateConfig()` was a partial no-op: a stray `{ baseURL: '' }` merge artifact wiped the base URL whenever the new config omitted it, and the auth, cache, retry, and deduplication managers were never reconfigured (updated default headers and the `enableInterceptors` toggle were also ignored because interceptors were never re-registered). All managers are now updated in place, interceptors are re-registered, and the axios instance defaults are refreshed.
+
 ## [1.1.0] - 2026-12-03
 
 ### Changed

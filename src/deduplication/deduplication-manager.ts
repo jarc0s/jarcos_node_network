@@ -25,11 +25,17 @@ export class DeduplicationManager {
     
     // Limpiar peticiones expiradas cada 30 segundos
     if (this.enabled) {
-      this.cleanupInterval = setInterval(() => this.cleanupExpiredRequests(), 30000);
-      // A library must never keep the Node.js process alive on its own —
-      // unref so consumers that never call destroy() can still exit.
-      this.cleanupInterval.unref?.();
+      this.startCleanupInterval();
     }
+  }
+
+  private startCleanupInterval(): void {
+    if (this.cleanupInterval) return;
+
+    this.cleanupInterval = setInterval(() => this.cleanupExpiredRequests(), 30000);
+    // A library must never keep the Node.js process alive on its own —
+    // unref so consumers that never call destroy() can still exit.
+    this.cleanupInterval.unref?.();
   }
 
   private defaultKeyGenerator(method: string, url: string, data?: any, params?: any): string {
@@ -49,12 +55,14 @@ export class DeduplicationManager {
   async executeRequest<T>(
     method: string,
     url: string,
-    requestExecutor: () => Promise<T>,
+    requestExecutor: (signal: AbortSignal) => Promise<T>,
     data?: any,
     params?: any
   ): Promise<T> {
     if (!this.enabled) {
-      return requestExecutor();
+      // No deduplication needed — still hand the executor a live (never
+      // aborted) signal so its signature stays uniform.
+      return requestExecutor(new AbortController().signal);
     }
 
     const key = this.keyGenerator(method, url, data, params);
@@ -130,12 +138,13 @@ export class DeduplicationManager {
   }
 
   private async createManagedRequest<T>(
-    requestExecutor: () => Promise<T>,
+    requestExecutor: (signal: AbortSignal) => Promise<T>,
     abortController: AbortController
   ): Promise<T> {
     try {
-      // Ejecutar la petición original
-      const result = await requestExecutor();
+      // Ejecutar la petición original, pasando la señal de aborto para que
+      // la petición HTTP subyacente (axios) pueda cancelarse de verdad.
+      const result = await requestExecutor(abortController.signal);
       return result;
     } catch (error) {
       // Si la petición fue cancelada, lanzar un error específico
@@ -144,6 +153,25 @@ export class DeduplicationManager {
       }
       // Re-lanzar el error original
       throw error;
+    }
+  }
+
+  updateConfig(config: Partial<DeduplicationConfig>): void {
+    if (config.enabled !== undefined) {
+      this.enabled = config.enabled;
+    }
+    if (config.timeout !== undefined) {
+      this.timeout = config.timeout;
+    }
+    if (config.keyGenerator !== undefined) {
+      this.keyGenerator = config.keyGenerator;
+    }
+
+    if (this.enabled) {
+      this.startCleanupInterval();
+    } else if (this.cleanupInterval) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = undefined;
     }
   }
 

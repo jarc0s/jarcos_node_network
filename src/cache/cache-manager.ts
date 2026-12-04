@@ -6,13 +6,17 @@ import {
   CacheOptions 
 } from '../types/cache';
 import { CacheError } from '../errors';
+import { Logger } from '../logging/logger';
+import { deepMerge } from '../utils/helpers';
 
 export class CacheManager {
   private config: Required<CacheConfig>;
   private adapter: CacheAdapter;
   private stats: CacheStats;
+  private logger?: Logger;
 
-  constructor(config: CacheConfig = {}) {
+  constructor(config: CacheConfig = {}, logger?: Logger) {
+    this.logger = logger;
     this.config = {
       enabled: true,
       defaultTTL: 300000, // 5 minutes
@@ -138,6 +142,12 @@ export class CacheManager {
 
       return true;
     } catch (error) {
+      // Surface the failure instead of swallowing it silently — the caller
+      // still gets a safe "not cached" answer.
+      this.logger?.warn('Cache has check failed', {
+        key,
+        error: error instanceof Error ? error.message : String(error)
+      });
       return false;
     }
   }
@@ -250,6 +260,18 @@ export class CacheManager {
     this.stats.hitRate = total > 0 ? this.stats.hits / total : 0;
   }
 
+  updateConfig(config: Partial<CacheConfig>): void {
+    this.config = deepMerge<Required<CacheConfig>>(this.config, config);
+
+    if (config.adapter !== undefined) {
+      this.adapter = config.adapter;
+    } else if (config.maxSize !== undefined && this.adapter instanceof MemoryCacheAdapter) {
+      // Resizing the in-memory adapter keeps existing entries; only future
+      // insertions are bounded by the new limit.
+      this.adapter.setMaxSize(config.maxSize);
+    }
+  }
+
   isEnabled(): boolean {
     return this.config.enabled;
   }
@@ -264,19 +286,34 @@ class MemoryCacheAdapter implements CacheAdapter {
   }
 
   get(key: string): CacheEntry | null {
-    return this.cache.get(key) || null;
+    const entry = this.cache.get(key);
+    if (!entry) return null;
+
+    // Refresh recency so the Map stays ordered least-recently-used first.
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+
+    return entry;
   }
 
   set(key: string, value: CacheEntry): void {
-    // Simple LRU: if at capacity, remove oldest entry
-    if (this.cache.size >= this.maxSize && !this.cache.has(key)) {
-      const firstKey = this.cache.keys().next().value;
-      if (firstKey) {
-        this.cache.delete(firstKey);
+    if (this.cache.has(key)) {
+      // Re-insert to refresh recency (reassigning an existing Map key keeps
+      // its original insertion position, so delete first).
+      this.cache.delete(key);
+    } else if (this.cache.size >= this.maxSize) {
+      // At capacity: evict the least recently used entry (first key).
+      const lruKey = this.cache.keys().next().value;
+      if (lruKey !== undefined) {
+        this.cache.delete(lruKey);
       }
     }
 
     this.cache.set(key, value);
+  }
+
+  setMaxSize(maxSize: number): void {
+    this.maxSize = maxSize;
   }
 
   delete(key: string): boolean {

@@ -8,6 +8,7 @@ import {
 } from '../types/auth';
 import { AuthError, ErrorCode } from '../errors';
 import { AxiosInstance } from 'axios';
+import { deepMerge } from '../utils/helpers';
 
 export class AuthManager {
   private config: Required<AuthConfig>;
@@ -65,7 +66,7 @@ export class AuthManager {
     if (this.config.autoRefresh && await this.isTokenExpiringSoon(token)) {
       try {
         return await this.refreshToken();
-      } catch (error) {
+      } catch {
         await this.clearTokens();
         throw new AuthError('Failed to refresh token', ErrorCode.TOKEN_EXPIRED);
       }
@@ -135,7 +136,7 @@ export class AuthManager {
     if (this.axiosInstance && this.config.logoutEndpoint) {
       try {
         await this.axiosInstance.post(this.config.logoutEndpoint);
-      } catch (error) {
+      } catch {
         // Ignore logout endpoint errors
       }
     }
@@ -253,7 +254,7 @@ export class AuthManager {
     this.refreshTimer = setTimeout(async () => {
       try {
         await this.refreshToken();
-      } catch (error) {
+      } catch {
         // Token refresh failed, will be handled on next request
       }
     }, refreshIn);
@@ -261,6 +262,16 @@ export class AuthManager {
     // Don't keep the Node.js process alive just for a proactive refresh —
     // unref so scripts that never call destroy() can still exit.
     this.refreshTimer.unref?.();
+  }
+
+  updateConfig(config: Partial<AuthConfig>): void {
+    this.config = deepMerge<Required<AuthConfig>>(this.config, config);
+
+    // Rebuild the storage adapter only when storage-related options change;
+    // tokens held by the previous adapter are intentionally not migrated.
+    if (config.tokenStorage !== undefined || config.customTokenStorage !== undefined) {
+      this.storage = this.config.customTokenStorage ?? this.createDefaultStorage();
+    }
   }
 
   getAuthHeader(): string {
